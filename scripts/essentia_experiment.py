@@ -182,7 +182,7 @@ def analyze_track(
         key_extractor = get_essentia_algorithm("KeyExtractor")
 
         audio = mono_loader(filename=str(audio_path))()
-        bpm, _beats, _beats_confidence, _beats_intervals, bpm_confidence = rhythm_extractor(
+        bpm, _beats, bpm_confidence, _bpm_estimates, _bpm_intervals = rhythm_extractor(
             method="multifeature"
         )(audio)
         detected_key, detected_scale, key_strength = key_extractor()(audio)
@@ -289,11 +289,33 @@ def safe_filename(value: str) -> str:
     return safe or "track"
 
 
+def json_compatible(value: Any) -> Any:
+    """Convert NumPy-style values returned by Essentia into JSON primitives."""
+
+    if isinstance(value, dict):
+        return {key: json_compatible(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_compatible(item) for item in value]
+
+    to_list = getattr(value, "tolist", None)
+    if callable(to_list):
+        return json_compatible(to_list())
+
+    to_item = getattr(value, "item", None)
+    if callable(to_item):
+        return json_compatible(to_item())
+
+    return value
+
+
 def write_json(path: Path, data: dict[str, Any]) -> None:
     """Write JSON with stable formatting."""
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    path.write_text(
+        json.dumps(json_compatible(data), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
 
 
 def write_jsonl(path: Path, rows: Iterable[AnalysisResult]) -> None:

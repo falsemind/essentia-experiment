@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This project is an experimental space for testing whether Essentia can produce BPM and musical key estimates that are useful enough to become a Vinyl Listen feature later.
+**This project is an experimental space for testing whether Essentia can produce BPM and musical key estimates that are useful enough to become a Vinyl Listen feature later.**
 
 The goal is not to prove that Essentia is always correct. The goal is to understand:
 
