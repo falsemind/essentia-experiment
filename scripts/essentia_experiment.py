@@ -12,6 +12,7 @@ import argparse
 import csv
 import json
 import math
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,6 +25,38 @@ DEFAULT_INPUT = PROJECT_ROOT / "data" / "metadata" / "reference-tracks.csv"
 DEFAULT_RAW_DIR = PROJECT_ROOT / "outputs" / "raw"
 DEFAULT_NORMALIZED_DIR = PROJECT_ROOT / "outputs" / "normalized"
 DEFAULT_REPORT_DIR = PROJECT_ROOT / "outputs" / "reports"
+
+PITCH_CLASSES = {
+    "C": 0,
+    "C#": 1,
+    "Db": 1,
+    "D": 2,
+    "D#": 3,
+    "Eb": 3,
+    "E": 4,
+    "F": 5,
+    "F#": 6,
+    "Gb": 6,
+    "G": 7,
+    "G#": 8,
+    "Ab": 8,
+    "A": 9,
+    "A#": 10,
+    "Bb": 10,
+    "B": 11,
+}
+SCALE_INTERVALS = {
+    "major": (0, 2, 4, 5, 7, 9, 11),
+    "minor": (0, 2, 3, 5, 7, 8, 10),
+    "dorian": (0, 2, 3, 5, 7, 9, 10),
+}
+KEY_RELATION_LABELS = {
+    "exact-tonic-mode": "Exact tonic and mode",
+    "same-tonic-different-mode": "Same tonic, different mode",
+    "same-pitch-collection": "Same pitch collection, different tonal center",
+    "different-collection": "Different pitch collection",
+    "unparsed": "Unparsed key",
+}
 
 
 @dataclass(frozen=True)
@@ -38,6 +71,14 @@ class ReferenceTrack:
     reference_key: str
     reference_source: str
     notes: str
+
+
+@dataclass(frozen=True)
+class ParsedKey:
+    """A key reduced to its pitch-class tonic and supported scale mode."""
+
+    tonic: int
+    mode: str
 
 
 @dataclass(frozen=True)
@@ -124,16 +165,35 @@ def resolve_audio_path(file_path: str) -> Path:
     return PROJECT_ROOT / path
 
 
-def normalize_key(key: str, scale: str = "") -> str:
-    """Normalize key strings enough for first-pass exact matching."""
+def parse_key(key: str, scale: str = "") -> ParsedKey | None:
+    """Parse supported key notation into a tonic and mode.
+
+    Bare keys are interpreted as major, matching conventional catalog notation.
+    """
 
     clean_key = key.strip().replace("♭", "b").replace("♯", "#")
     clean_scale = scale.strip().lower()
-    if not clean_key:
-        return ""
-    if clean_scale and clean_scale not in clean_key.lower():
-        return f"{clean_key} {clean_scale}".strip().lower()
-    return clean_key.lower()
+    if clean_scale:
+        clean_key = f"{clean_key} {clean_scale}".strip()
+
+    match = re.fullmatch(
+        r"([A-G])([#b]?)(?:\s*(major|minor|dorian|maj|m))?",
+        clean_key,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+
+    tonic = f"{match.group(1).upper()}{match.group(2)}"
+    mode_token = (match.group(3) or "major").lower()
+    mode = {"m": "minor", "maj": "major"}.get(mode_token, mode_token)
+    return ParsedKey(tonic=PITCH_CLASSES[tonic], mode=mode)
+
+
+def pitch_collection(key: ParsedKey) -> frozenset[int]:
+    """Return the pitch classes in a parsed key's scale."""
+
+    return frozenset((key.tonic + interval) % 12 for interval in SCALE_INTERVALS[key.mode])
 
 
 def classify_bpm(reference_bpm: float | None, detected_bpm: float | None) -> tuple[float | None, str]:
@@ -269,17 +329,19 @@ def failed_result(
 
 
 def compare_keys(reference_key: str, detected_key: str, detected_scale: str) -> str:
-    """Compare reference and detected keys for a first-pass report."""
+    """Classify a detected key by tonic, mode, and pitch collection."""
 
-    if not reference_key:
-        return ""
-    reference = normalize_key(reference_key)
-    detected = normalize_key(detected_key, detected_scale)
+    reference = parse_key(reference_key)
+    detected = parse_key(detected_key, detected_scale)
+    if reference is None or detected is None:
+        return "unparsed"
     if reference == detected:
-        return "exact"
-    if reference and detected and reference.split()[0] == detected.split()[0]:
-        return "tonic-only"
-    return "different"
+        return "exact-tonic-mode"
+    if reference.tonic == detected.tonic:
+        return "same-tonic-different-mode"
+    if pitch_collection(reference) == pitch_collection(detected):
+        return "same-pitch-collection"
+    return "different-collection"
 
 
 def safe_filename(value: str) -> str:
@@ -431,7 +493,7 @@ def write_report(path: Path, results: list[AnalysisResult]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     ok_results = [result for result in results if result.status == "ok"]
     bpm_errors = [result.bpm_error for result in ok_results if result.bpm_error is not None]
-    exact_keys = [result for result in ok_results if result.key_match == "exact"]
+    exact_keys = [result for result in ok_results if result.key_match == "exact-tonic-mode"]
     direct_bpm = [result for result in ok_results if result.bpm_ratio_case == "direct"]
     ratio_cases = count_values(result.bpm_ratio_case for result in ok_results if result.bpm_ratio_case)
     key_cases = count_values(result.key_match for result in ok_results if result.key_match)
@@ -443,7 +505,7 @@ def write_report(path: Path, results: list[AnalysisResult]) -> None:
         f"- ok: {len(ok_results)}",
         f"- errors: {len(results) - len(ok_results)}",
         f"- direct BPM matches: {len(direct_bpm)}",
-        f"- exact key matches: {len(exact_keys)}",
+        f"- exact tonic and mode matches: {len(exact_keys)}",
     ]
 
     if bpm_errors:
@@ -456,7 +518,7 @@ def write_report(path: Path, results: list[AnalysisResult]) -> None:
         )
 
     lines.extend(["", "## BPM Ratio Cases", "", markdown_counts(ratio_cases)])
-    lines.extend(["", "## Key Match Cases", "", markdown_counts(key_cases)])
+    lines.extend(["", "## Key Relationship Cases", "", markdown_key_counts(key_cases)])
     lines.extend(["", "## Largest BPM Errors", ""])
     lines.extend(markdown_largest_bpm_errors(ok_results))
     lines.extend(["", "## Errors", ""])
@@ -480,6 +542,17 @@ def markdown_counts(counts: dict[str, int]) -> str:
     if not counts:
         return "_No comparable values yet._"
     return "\n".join(f"- {key}: {value}" for key, value in counts.items())
+
+
+def markdown_key_counts(counts: dict[str, int]) -> str:
+    """Render key-comparison counts with reader-friendly labels."""
+
+    if not counts:
+        return "_No comparable values yet._"
+    return "\n".join(
+        f"- {KEY_RELATION_LABELS.get(key, key)}: {value}"
+        for key, value in counts.items()
+    )
 
 
 def markdown_largest_bpm_errors(results: list[AnalysisResult]) -> list[str]:

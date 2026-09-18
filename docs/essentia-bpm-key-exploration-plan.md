@@ -133,8 +133,10 @@ For BPM:
 
 For key:
 
-- exact key plus scale match;
-- relative major/minor cases;
+- exact tonic and mode matches;
+- same tonic with a different mode, such as C major versus C minor;
+- same pitch collection with a different tonal center, such as F# major versus D# minor or Eb Dorian versus Bb minor;
+- different pitch collections;
 - nearby harmonic matches if using Camelot/Open Key notation later;
 - key strength distribution;
 - whether results are stable across full-track versus excerpt analysis.
