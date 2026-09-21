@@ -16,7 +16,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from statistics import mean, median
+from statistics import mean, median, pstdev
 from typing import Any, Iterable
 
 
@@ -25,6 +25,9 @@ DEFAULT_INPUT = PROJECT_ROOT / "data" / "metadata" / "reference-tracks.csv"
 DEFAULT_RAW_DIR = PROJECT_ROOT / "outputs" / "raw"
 DEFAULT_NORMALIZED_DIR = PROJECT_ROOT / "outputs" / "normalized"
 DEFAULT_REPORT_DIR = PROJECT_ROOT / "outputs" / "reports"
+SAMPLE_RATE = 44_100
+SPECTRAL_FRAME_SIZE = 4_096
+SPECTRAL_HOP_SIZE = 4_096
 
 PITCH_CLASSES = {
     "C": 0,
@@ -107,6 +110,15 @@ class AnalysisResult:
     analysis_version: str
     analyzed_at: str
     notes: str
+    loudness_db: float | None = None
+    dynamic_complexity_db: float | None = None
+    rms_dbfs: float | None = None
+    spectral_centroid_hz: float | None = None
+    spectral_rolloff_hz: float | None = None
+    spectral_flatness_db: float | None = None
+    zero_crossing_rate: float | None = None
+    onset_rate_per_second: float | None = None
+    beat_interval_cv: float | None = None
 
 
 def utc_now_id() -> str:
@@ -214,6 +226,63 @@ def classify_bpm(reference_bpm: float | None, detected_bpm: float | None) -> tup
     return round(direct_error, 4), "direct"
 
 
+def mean_or_none(values: list[float]) -> float | None:
+    """Return a mean only when at least one value was calculated."""
+
+    return float(mean(values)) if values else None
+
+
+def beat_interval_coefficient_of_variation(beats: Any) -> float | None:
+    """Measure beat-spacing consistency; lower values indicate steadier timing."""
+
+    intervals = [float(beats[index + 1] - beats[index]) for index in range(len(beats) - 1)]
+    average_interval = mean_or_none(intervals)
+    if average_interval is None or average_interval <= 0:
+        return None
+    return float(pstdev(intervals) / average_interval)
+
+
+def extract_similarity_descriptors(audio: Any, beats: Any) -> dict[str, float | None]:
+    """Calculate coarse whole-track descriptors for later similarity experiments."""
+
+    dynamic_complexity, loudness = get_essentia_algorithm("DynamicComplexity")(
+        sampleRate=SAMPLE_RATE
+    )(audio)
+    rms = float(get_essentia_algorithm("RMS")()(audio))
+    _onsets, onset_rate = get_essentia_algorithm("OnsetRate")()(audio)
+
+    windowing = get_essentia_algorithm("Windowing")(type="hann")
+    spectrum = get_essentia_algorithm("Spectrum")(size=SPECTRAL_FRAME_SIZE)
+    centroid = get_essentia_algorithm("SpectralCentroidTime")(sampleRate=SAMPLE_RATE)
+    rolloff = get_essentia_algorithm("RollOff")(sampleRate=SAMPLE_RATE)
+    flatness = get_essentia_algorithm("FlatnessDB")()
+    zero_crossing_rate = get_essentia_algorithm("ZeroCrossingRate")()
+
+    centroids: list[float] = []
+    rolloffs: list[float] = []
+    flatness_values: list[float] = []
+    zero_crossing_rates: list[float] = []
+    frame_generator = get_essentia_algorithm("FrameGenerator")
+    for frame in frame_generator(audio, frameSize=SPECTRAL_FRAME_SIZE, hopSize=SPECTRAL_HOP_SIZE):
+        frequency_spectrum = spectrum(windowing(frame))
+        centroids.append(float(centroid(frame)))
+        rolloffs.append(float(rolloff(frequency_spectrum)))
+        flatness_values.append(float(flatness(frequency_spectrum)))
+        zero_crossing_rates.append(float(zero_crossing_rate(frame)))
+
+    return {
+        "loudness_db": round(float(loudness), 4),
+        "dynamic_complexity_db": round(float(dynamic_complexity), 4),
+        "rms_dbfs": round(20 * math.log10(max(rms, 1e-12)), 4),
+        "spectral_centroid_hz": round(mean_or_none(centroids) or 0.0, 4),
+        "spectral_rolloff_hz": round(mean_or_none(rolloffs) or 0.0, 4),
+        "spectral_flatness_db": round(mean_or_none(flatness_values) or 0.0, 4),
+        "zero_crossing_rate": round(mean_or_none(zero_crossing_rates) or 0.0, 6),
+        "onset_rate_per_second": round(float(onset_rate), 4),
+        "beat_interval_cv": round(beat_interval_coefficient_of_variation(beats) or 0.0, 6),
+    }
+
+
 def analyze_track(
     track: ReferenceTrack,
     analysis_run_id: str,
@@ -242,10 +311,11 @@ def analyze_track(
         key_extractor = get_essentia_algorithm("KeyExtractor")
 
         audio = mono_loader(filename=str(audio_path))()
-        bpm, _beats, bpm_confidence, _bpm_estimates, _bpm_intervals = rhythm_extractor(
+        bpm, beats, bpm_confidence, _bpm_estimates, _bpm_intervals = rhythm_extractor(
             method="multifeature"
         )(audio)
         detected_key, detected_scale, key_strength = key_extractor()(audio)
+        descriptors = extract_similarity_descriptors(audio, beats)
     except Exception as exc:
         return failed_result(track, analysis_run_id, f"{type(exc).__name__}: {exc}", analysis_version, analyzed_at)
 
@@ -260,6 +330,7 @@ def analyze_track(
             "key": detected_key,
             "scale": detected_scale,
             "key_strength": key_strength,
+            "similarity_descriptors": descriptors,
         },
         "analysis_run_id": analysis_run_id,
         "analysis_version": analysis_version,
@@ -290,6 +361,7 @@ def analyze_track(
         analysis_version=analysis_version,
         analyzed_at=analyzed_at,
         notes=track.notes,
+        **descriptors,
     )
 
 
@@ -519,6 +591,9 @@ def write_report(path: Path, results: list[AnalysisResult]) -> None:
 
     lines.extend(["", "## BPM Ratio Cases", "", markdown_counts(ratio_cases)])
     lines.extend(["", "## Key Relationship Cases", "", markdown_key_counts(key_cases)])
+    lines.extend(
+        ["", "## Similarity Descriptor Distributions", "", markdown_descriptor_distributions(ok_results)]
+    )
     lines.extend(["", "## Largest BPM Errors", ""])
     lines.extend(markdown_largest_bpm_errors(ok_results))
     lines.extend(["", "## Errors", ""])
@@ -553,6 +628,32 @@ def markdown_key_counts(counts: dict[str, int]) -> str:
         f"- {KEY_RELATION_LABELS.get(key, key)}: {value}"
         for key, value in counts.items()
     )
+
+
+def markdown_descriptor_distributions(results: list[AnalysisResult]) -> str:
+    """Render whole-track descriptor distributions for a completed run."""
+
+    descriptors = {
+        "loudness_db": "Loudness (dB)",
+        "dynamic_complexity_db": "Dynamic complexity (dB)",
+        "rms_dbfs": "RMS level (dBFS)",
+        "spectral_centroid_hz": "Spectral centroid (Hz)",
+        "spectral_rolloff_hz": "Spectral rolloff (Hz)",
+        "spectral_flatness_db": "Spectral flatness (dB)",
+        "zero_crossing_rate": "Zero-crossing rate",
+        "onset_rate_per_second": "Onset rate (per second)",
+        "beat_interval_cv": "Beat-interval coefficient of variation",
+    }
+    lines = []
+    for field, label in descriptors.items():
+        values = [getattr(result, field) for result in results if getattr(result, field) is not None]
+        if not values:
+            continue
+        lines.append(
+            f"- {label}: mean {mean(values):.4f}; median {median(values):.4f}; "
+            f"range {min(values):.4f}-{max(values):.4f}"
+        )
+    return "\n".join(lines) or "_No descriptor values yet._"
 
 
 def markdown_largest_bpm_errors(results: list[AnalysisResult]) -> list[str]:

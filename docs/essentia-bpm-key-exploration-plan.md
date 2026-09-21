@@ -141,6 +141,18 @@ For key:
 - key strength distribution;
 - whether results are stable across full-track versus excerpt analysis.
 
+For tune-similarity experiments, also capture whole-track estimates that can be
+standardized and compared later:
+
+- loudness, dynamic complexity, and RMS level;
+- spectral centroid, rolloff, flatness, and zero-crossing rate;
+- onset rate and beat-interval consistency alongside BPM;
+- algorithm version and descriptor units, so later runs remain comparable.
+
+These descriptors are inputs for evaluation, not a ready-made similarity score.
+Any future ranking should validate whether they improve suggestions against
+listening tests and preserve the raw estimates for inspection.
+
 Useful report columns:
 
 ```csv
