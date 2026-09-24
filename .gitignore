@@ -13,3 +13,11 @@ outputs/reports/*
 !outputs/raw/.gitkeep
 !outputs/normalized/.gitkeep
 !outputs/reports/.gitkeep
+
+# Local similarity experiment inputs, outputs, and downloaded model weights.
+models/
+.cache/
+outputs/similarity/
+__pycache__/
+.pytest_cache/
+config/similarity.local.json

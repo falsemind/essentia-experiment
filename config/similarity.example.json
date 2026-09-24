@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "model_id": "m-a-p/MERT-v1-95M",
+  "model_revision": "12af15fef9d0ac838c3f475bfbbf26d2060dd4f5",
+  "model_sha256": "a2b8b747f72c06e0595aeae41ae5473f4364938c6b39b2c58be38c48e6bd3fcd",
+  "model_path": "models/MERT-v1-95M",
+  "model_license": "cc-by-nc-4.0",
+  "model_layer": 6,
+  "device": "auto",
+  "analysis_sample_rate": 44100,
+  "model_sample_rate": 24000,
+  "window_seconds": 5.0,
+  "hop_seconds": 2.5,
+  "selected_windows": 8,
+  "hybrid_embedding_weight": 0.8,
+  "seed": 23,
+  "development_anchor_ids": [],
+  "heldout_anchor_ids": []
+}
