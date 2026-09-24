@@ -14,8 +14,8 @@ import pytest
 
 from similarity_experiment import run
 from similarity_experiment.core import (
-    MANIFEST_FIELDS, Config, MertEncoder, local_features, read_manifest, select_windows,
-    validate_inputs, window_grid, write_csv, write_jsonl,
+    MANIFEST_FIELDS, Config, MertEncoder, Track, local_features, read_manifest,
+    select_windows, source_audio_info, validate_inputs, window_grid, write_csv, write_jsonl,
 )
 from similarity_experiment.ranking import local_match_score, rank_run
 from similarity_experiment.report import report_run
@@ -85,6 +85,20 @@ def test_review_rejects_source_changed_after_snapshot(tmp_path: Path) -> None:
         _verified_source(files, "query", snapshot)
 
 
+def test_source_metadata_parse_error_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import mutagen
+
+    audio = tmp_path / "track.wav"
+    _write_wave(audio, 220)
+    track = Track("query", str(audio), "g1", "", "", "local", "owned", "", "")
+
+    def malformed(_path: Path) -> None:
+        raise mutagen.MutagenError("bad header")
+
+    monkeypatch.setattr(mutagen, "File", malformed)
+    assert source_audio_info(track)["source_metadata_status"] == "unavailable"
+
+
 def test_rank_and_report_use_blinded_pairs_and_complete_judgments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -137,6 +151,7 @@ def test_rank_and_report_use_blinded_pairs_and_complete_judgments(
     write_csv(run_dir / "judgments.csv", tuple(judgments[0]), judgments)
     with (run_dir / "judgment-sheet-repeats.csv").open(newline="") as handle:
         repeat_judgments = list(csv.DictReader(handle))
+    assert all(len(row["query_code"]) == 7 and len(row["candidate_code"]) == 7 for row in repeat_judgments)
     for judgment in repeat_judgments:
         judgment["rating"] = "2"
         judgment["keeper"] = "1"

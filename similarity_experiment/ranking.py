@@ -257,12 +257,17 @@ def rank_run(run_id: str) -> dict[str, Any]:
             repeat_count = min(len(sheet), max(1, round(len(sheet) * 0.05))) if sheet else 0
             source_by_pair = {item["pair_id"]: item for item in review_map}
             repeated = rng.sample(sheet, repeat_count)
+            new_codes = rng.sample(range(100_000, 1_000_000), repeat_count * 2)
             repeat_sheet: list[dict[str, Any]] = []
             repeat_map: list[dict[str, Any]] = []
             for order, original in enumerate(repeated, start=1):
                 original_pair_id = original["pair_id"]
                 repeat_pair_id = hashlib.sha256(f"{original_pair_id}:repeat".encode()).hexdigest()[:20]
-                repeat_sheet.append({**original, "pair_id": repeat_pair_id, "review_order": order})
+                repeat_sheet.append({
+                    **original, "pair_id": repeat_pair_id, "review_order": order,
+                    "query_code": f"Q{new_codes[2 * (order - 1)]}",
+                    "candidate_code": f"C{new_codes[2 * (order - 1) + 1]}",
+                })
                 repeat_map.append({
                     **source_by_pair[original_pair_id], "pair_id": repeat_pair_id,
                     "repeat_of_pair_id": original_pair_id,

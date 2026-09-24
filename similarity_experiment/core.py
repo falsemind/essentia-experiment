@@ -244,16 +244,23 @@ def decode_audio(track: Track, sample_rate: int) -> np.ndarray:
 
 def source_audio_info(track: Track) -> dict[str, Any]:
     """Read source format fields without decoding the full recording twice."""
-    from mutagen import File
+    from mutagen import File, MutagenError
 
-    inspected = File(track.resolved_path())
+    try:
+        inspected = File(track.resolved_path())
+    except MutagenError:
+        inspected = None
     info = getattr(inspected, "info", None)
     if info is None:
-        return {"source_sample_rate": None, "source_channels": None, "source_bitrate": None}
+        return {
+            "source_sample_rate": None, "source_channels": None,
+            "source_bitrate": None, "source_metadata_status": "unavailable",
+        }
     return {
         "source_sample_rate": getattr(info, "sample_rate", None),
         "source_channels": getattr(info, "channels", None),
         "source_bitrate": getattr(info, "bitrate", None),
+        "source_metadata_status": "ok",
     }
 
 
