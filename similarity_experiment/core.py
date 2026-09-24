@@ -65,6 +65,7 @@ class Config:
     model_id: str
     model_revision: str
     model_sha256: str
+    model_files_sha256: dict[str, str]
     model_path: str
     model_license: str
     model_layer: int
@@ -101,6 +102,11 @@ class Config:
             raise ValueError("hybrid_embedding_weight must be between 0 and 1")
         if config.device not in {"auto", "cpu", "mps"}:
             raise ValueError("device must be auto, cpu, or mps")
+        if set(config.model_files_sha256) != {
+            "config.json", "preprocessor_config.json",
+            "configuration_MERT.py", "modeling_MERT.py",
+        } or any(len(value) != 64 for value in config.model_files_sha256.values()):
+            raise ValueError("model_files_sha256 must contain four pinned model artifact hashes")
         if len(set(config.development_anchor_ids + config.heldout_anchor_ids)) != len(
             config.development_anchor_ids + config.heldout_anchor_ids
         ):
@@ -204,7 +210,7 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
 def environment_info(model_hash: str | None = None) -> dict[str, Any]:
     """Record the runtime that produced this run."""
     packages: dict[str, str | None] = {}
-    for name in ("essentia", "numpy", "scipy", "torch", "transformers", "huggingface-hub"):
+    for name in ("essentia", "numpy", "scipy", "torch", "transformers", "huggingface-hub", "mutagen"):
         try:
             packages[name] = version(name)
         except PackageNotFoundError:
@@ -234,6 +240,21 @@ def decode_audio(track: Track, sample_rate: int) -> np.ndarray:
     if not audio.size or not np.isfinite(audio).all():
         raise ValueError("decoded audio is empty or non-finite")
     return audio
+
+
+def source_audio_info(track: Track) -> dict[str, Any]:
+    """Read source format fields without decoding the full recording twice."""
+    from mutagen import File
+
+    inspected = File(track.resolved_path())
+    info = getattr(inspected, "info", None)
+    if info is None:
+        return {"source_sample_rate": None, "source_channels": None, "source_bitrate": None}
+    return {
+        "source_sample_rate": getattr(info, "sample_rate", None),
+        "source_channels": getattr(info, "channels", None),
+        "source_bitrate": getattr(info, "bitrate", None),
+    }
 
 
 def window_grid(audio: np.ndarray, config: Config) -> list[dict[str, Any]]:
@@ -398,7 +419,7 @@ def whole_track_features(audio: np.ndarray, grid: list[dict[str, Any]]) -> dict[
 
 
 class MertEncoder:
-    """Frozen local MERT encoder with no network access at inference time."""
+    """Frozen local MERT encoder loaded from checked local artifacts."""
 
     def __init__(self, config: Config) -> None:
         import torch
@@ -411,6 +432,10 @@ class MertEncoder:
         actual_hash = sha256_file(weights)
         if actual_hash != config.model_sha256:
             raise ValueError(f"MERT checkpoint SHA-256 mismatch: {actual_hash}")
+        for name, expected_hash in config.model_files_sha256.items():
+            artifact = model_path / name
+            if not artifact.is_file() or sha256_file(artifact) != expected_hash:
+                raise ValueError(f"MERT model artifact SHA-256 mismatch: {name}")
         self.torch = torch
         self.config = config
         self.processor = Wav2Vec2FeatureExtractor.from_pretrained(
@@ -420,6 +445,7 @@ class MertEncoder:
             raise ValueError("model processor sample rate does not match config")
         self.model = AutoModel.from_pretrained(
             str(model_path), trust_remote_code=True, local_files_only=True,
+            use_safetensors=False,
         ).eval()
         self.device = "mps" if config.device == "auto" and torch.backends.mps.is_available() else config.device
         if self.device == "auto":

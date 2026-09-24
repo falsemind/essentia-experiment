@@ -250,6 +250,30 @@ def report_run(
         lines.append(f"  - {issue}")
     for failure in failures[:15]:
         lines.append(f"- Failed {failure['track_id']}: {failure.get('error', 'unknown error')}")
+    if split == "heldout":
+        repeat_map = _read_csv(run_dir / "review-map-repeats.csv")
+        repeat_judgments = read_judgments(run_dir / "judgments-repeats.csv")
+        unknown_repeats = set(repeat_judgments) - {row["pair_id"] for row in repeat_map}
+        if unknown_repeats:
+            raise ValueError(f"repeat judgments contain unknown pair IDs: {sorted(unknown_repeats)[:3]}")
+        paired_repeats = [
+            (judgments.get(row["repeat_of_pair_id"]), repeat_judgments.get(row["pair_id"]))
+            for row in repeat_map
+        ]
+        complete_repeats = [
+            (first, second) for first, second in paired_repeats
+            if first is not None and second is not None
+            and not first.get("uncertain") and not second.get("uncertain")
+        ]
+        lines.extend(["", "## Judgment stability", ""])
+        lines.append(f"- Complete blind repeats: {len(complete_repeats)}/{len(repeat_map)}")
+        if complete_repeats:
+            rating_agreement = sum(first["rating"] == second["rating"] for first, second in complete_repeats)
+            keeper_agreement = sum(first["keeper"] == second["keeper"] for first, second in complete_repeats)
+            lines.append(f"- Exact rating agreement: {rating_agreement}/{len(complete_repeats)}")
+            lines.append(f"- Keeper agreement: {keeper_agreement}/{len(complete_repeats)}")
+        else:
+            lines.append("- Repeat judgments are pending.")
     lines.extend(["", "## Noted failure cases", ""])
     notes = [
         (row["pair_id"], judgments[row["pair_id"]].get("notes", ""))

@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from .core import write_csv
+from .core import sha256_file, write_csv
 from .ranking import JUDGMENT_FIELDS
 from .run import load_run
 
@@ -20,6 +20,17 @@ from .run import load_run
 def _read_rows(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
+
+
+def _verified_source(
+    files: dict[str, str], side: str, source_by_id: dict[str, dict[str, str]],
+) -> Path:
+    """Require the exact snapshotted bytes immediately before playback."""
+    source = Path(files[f"{side}_path"])
+    snapshot = source_by_id[files[f"{side}_track_id"]]
+    if source != Path(snapshot["resolved_path"]) or sha256_file(source) != snapshot["file_sha256"]:
+        raise ValueError("source audio changed since extraction; create a new run")
+    return source
 
 
 def _write_clip(source: Path, destination: Path, sample_rate: int = 44_100) -> str:
@@ -46,12 +57,13 @@ def review_run(
     run_id: str, judgments_path: Path | None = None, split: str = "heldout",
 ) -> dict[str, Any]:
     """Play anonymous query/candidate clips and save each judgment immediately."""
-    if split not in {"development", "heldout"}:
-        raise ValueError("review split must be development or heldout")
+    if split not in {"development", "heldout", "repeats"}:
+        raise ValueError("review split must be development, heldout, or repeats")
     if shutil.which("afplay") is None:
         raise RuntimeError("blind terminal review currently needs macOS afplay")
-    run_dir, _, _ = load_run(run_id)
-    suffix = "-development" if split == "development" else ""
+    run_dir, _, manifest = load_run(run_id)
+    source_by_id = {item["track_id"]: item for item in manifest}
+    suffix = "" if split == "heldout" else f"-{split}"
     template = run_dir / f"judgment-sheet{suffix}.csv"
     if not template.is_file():
         raise FileNotFoundError("run rank before starting listening review")
@@ -73,15 +85,17 @@ def review_run(
                 action = input("q/c: 60s clip, Q/C: full track, 0–3: rate, u: uncertain, s: skip, x: stop > ").strip()
                 if action in {"q", "c"}:
                     side = "query" if action == "q" else "candidate"
+                    source = _verified_source(files, side, source_by_id)
                     if side not in clips:
                         output = temporary / f"{side}.wav"
-                        interval = _write_clip(Path(files[f"{side}_path"]), output)
+                        interval = _write_clip(source, output)
                         clips[side] = (output, interval)
                     subprocess.run(["afplay", str(clips[side][0])], check=True)
                     listened.append(f"{side}:{clips[side][1]}")
                 elif action in {"Q", "C"}:
                     side = "query" if action == "Q" else "candidate"
-                    subprocess.run(["afplay", files[f"{side}_path"]], check=True)
+                    source = _verified_source(files, side, source_by_id)
+                    subprocess.run(["afplay", str(source)], check=True)
                     listened.append(f"{side}:full")
                 elif action in {"0", "1", "2", "3"}:
                     if not any(item.startswith("query:") for item in listened) or not any(

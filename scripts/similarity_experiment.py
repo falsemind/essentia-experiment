@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
     review = commands.add_parser("review", help="Collect blind ratings with local audio playback.")
     review.add_argument("--run-id", required=True)
     review.add_argument("--judgments", type=Path)
-    review.add_argument("--split", choices=("development", "heldout"), default="heldout")
+    review.add_argument("--split", choices=("development", "heldout", "repeats"), default="heldout")
 
     report = commands.add_parser("report", help="Summarize held-out listener judgments.")
     report.add_argument("--run-id", required=True)

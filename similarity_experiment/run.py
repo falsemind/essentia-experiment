@@ -18,7 +18,7 @@ import numpy as np
 from .core import (
     MANIFEST_FIELDS, PROJECT_ROOT, Config, MertEncoder, Track, atomic_json,
     decode_audio, digest_json, environment_info, read_jsonl, read_manifest,
-    select_windows, sha256_file, validate_inputs, whole_track_features,
+    select_windows, sha256_file, source_audio_info, validate_inputs, whole_track_features,
     window_grid, write_csv, write_jsonl,
 )
 
@@ -107,6 +107,7 @@ def extract_one(
             return previous
 
     began = time.perf_counter()
+    source_info = source_audio_info(track)
     audio = decode_audio(track, config.analysis_sample_rate)
     grid = window_grid(audio, config)
     uniform = select_windows(grid, config.selected_windows, "uniform")
@@ -143,6 +144,7 @@ def extract_one(
         "config_sha256": config_hash,
         "status": "ok",
         "duration_seconds": round(audio.size / config.analysis_sample_rate, 4),
+        **source_info,
         "elapsed_seconds": round(time.perf_counter() - began, 4),
         "whole": whole_track_features(audio, grid),
         "windows": grid,
@@ -159,9 +161,19 @@ def extract_run(manifest_path: Path, config_path: Path, run_id: str) -> dict[str
     run_dir, config, rows, config_hash = prepare_run(manifest_path, config_path, run_id)
     encoder = MertEncoder(config) if rows else None
     if encoder is not None:
-        environment = environment_info(config.model_sha256)
-        environment["device"] = encoder.device
-        atomic_json(run_dir / "environment.json", environment)
+        current_environment = environment_info(config.model_sha256)
+        environment_path = run_dir / "environment.json"
+        recorded_environment = json.loads(environment_path.read_text(encoding="utf-8"))
+        comparable_record = {
+            key: value for key, value in recorded_environment.items() if key != "device"
+        }
+        if comparable_record != current_environment or (
+            "device" in recorded_environment and recorded_environment["device"] != encoder.device
+        ):
+            raise ValueError("runtime differs from the recorded extraction environment; use a new run ID")
+        if "device" not in recorded_environment:
+            current_environment["device"] = encoder.device
+            atomic_json(environment_path, current_environment)
     results: list[dict[str, Any]] = []
     for row in rows:
         try:

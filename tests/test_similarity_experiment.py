@@ -14,11 +14,12 @@ import pytest
 
 from similarity_experiment import run
 from similarity_experiment.core import (
-    MANIFEST_FIELDS, Config, local_features, read_manifest, select_windows,
+    MANIFEST_FIELDS, Config, MertEncoder, local_features, read_manifest, select_windows,
     validate_inputs, window_grid, write_csv, write_jsonl,
 )
 from similarity_experiment.ranking import local_match_score, rank_run
 from similarity_experiment.report import report_run
+from similarity_experiment.review import _verified_source
 
 
 def _config(**overrides: object) -> Config:
@@ -73,6 +74,17 @@ def test_window_selection_and_local_match_are_deterministic() -> None:
     assert query_index == candidate_index
 
 
+def test_review_rejects_source_changed_after_snapshot(tmp_path: Path) -> None:
+    audio = tmp_path / "track.wav"
+    _write_wave(audio, 220)
+    files = {"query_track_id": "query", "query_path": str(audio)}
+    snapshot = {"query": {"resolved_path": str(audio), "file_sha256": run.sha256_file(audio)}}
+    assert _verified_source(files, "query", snapshot) == audio
+    _write_wave(audio, 330)
+    with pytest.raises(ValueError, match="source audio changed"):
+        _verified_source(files, "query", snapshot)
+
+
 def test_rank_and_report_use_blinded_pairs_and_complete_judgments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -111,16 +123,29 @@ def test_rank_and_report_use_blinded_pairs_and_complete_judgments(
     assert ranking_summary["candidate_groups"] == 12
     assert ranking_summary["blinded_pairs"] >= 10
     assert ranking_summary["development_pairs"] >= 10
+    assert ranking_summary["repeat_pairs"] >= 1
+    with (run_dir / "rankings.csv").open(newline="") as handle:
+        ranking_rows = list(csv.DictReader(handle))
+    assert {row["method"] for row in ranking_rows} == {
+        "descriptor", "mert_uniform", "mert_local", "mert_guided", "mert_guided_local", "hybrid",
+    }
     with (run_dir / "judgment-sheet.csv").open(newline="") as handle:
         judgments = list(csv.DictReader(handle))
     for judgment in judgments:
         judgment["rating"] = "2"
         judgment["keeper"] = "1"
     write_csv(run_dir / "judgments.csv", tuple(judgments[0]), judgments)
+    with (run_dir / "judgment-sheet-repeats.csv").open(newline="") as handle:
+        repeat_judgments = list(csv.DictReader(handle))
+    for judgment in repeat_judgments:
+        judgment["rating"] = "2"
+        judgment["keeper"] = "1"
+    write_csv(run_dir / "judgments-repeats.csv", tuple(repeat_judgments[0]), repeat_judgments)
     result = report_run("unit-run")
-    assert result["complete_anchor_method_pairs"] == 5
+    assert result["complete_anchor_method_pairs"] == 6
     report = (run_dir / "report.md").read_text()
     assert "| mert_uniform | 1 | 10.0 | 10.0 | 1.0 |" in report
+    assert "Exact rating agreement: 1/1" in report
     with (run_dir / "judgment-sheet-development.csv").open(newline="") as handle:
         development = list(csv.DictReader(handle))
     for judgment in development:
@@ -155,7 +180,17 @@ def test_real_model_extracts_new_synthetic_audio(
     config_path.write_text(json.dumps(config_data))
     summary = run.extract_run(manifest, config_path, "synthetic-run")
     assert summary["ok"] == 1, (tmp_path / "outputs/similarity/synthetic-run/features.jsonl").read_text()
+    environment_path = tmp_path / "outputs/similarity/synthetic-run/environment.json"
+    initial_environment_inode = environment_path.stat().st_ino
+    assert run.extract_run(manifest, config_path, "synthetic-run")["ok"] == 1
+    assert environment_path.stat().st_ino == initial_environment_inode
     feature = run.load_features(tmp_path / "outputs/similarity/synthetic-run")["synthetic"]
+    assert feature["source_sample_rate"] == 44_100
+    assert feature["source_channels"] == 1
     with np.load(tmp_path / "outputs/similarity/synthetic-run" / feature["embedding_file"]) as vectors:
         assert vectors["pooled_uniform"].shape == (768,)
         assert np.linalg.norm(vectors["pooled_uniform"]) == pytest.approx(1, abs=1e-5)
+    wrong_hashes = {**config_data["model_files_sha256"], "modeling_MERT.py": "0" * 64}
+    config_data["model_files_sha256"] = wrong_hashes
+    with pytest.raises(ValueError, match="model artifact SHA-256 mismatch"):
+        MertEncoder(Config(**{**config_data, "development_anchor_ids": (), "heldout_anchor_ids": ()}))

@@ -13,11 +13,14 @@ import numpy as np
 from .core import SCORE_FEATURES, atomic_json, write_csv
 from .run import load_embedding, load_features, load_run
 
-METHODS = ("descriptor", "mert_uniform", "mert_local", "mert_guided", "hybrid")
+METHODS = (
+    "descriptor", "mert_uniform", "mert_local", "mert_guided",
+    "mert_guided_local", "hybrid",
+)
 RANKING_FIELDS = (
     "query_track_id", "candidate_track_id", "candidate_recording_group_id",
     "method", "rank", "score", "descriptor_score", "mert_uniform_score",
-    "mert_local_score", "mert_guided_score", "match_query_start_s",
+    "mert_local_score", "mert_guided_score", "mert_guided_local_score", "match_query_start_s",
     "match_candidate_start_s",
 )
 JUDGMENT_FIELDS = (
@@ -25,7 +28,7 @@ JUDGMENT_FIELDS = (
     "keeper", "uncertain", "reasons", "notes", "listened_timestamps",
 )
 REVIEW_MAP_FIELDS = (
-    "pair_id", "query_track_id", "candidate_track_id", "query_path",
+    "pair_id", "repeat_of_pair_id", "query_track_id", "candidate_track_id", "query_path",
     "candidate_path", "query_artist", "query_title", "candidate_artist",
     "candidate_title",
 )
@@ -173,6 +176,10 @@ def rank_run(run_id: str) -> dict[str, Any]:
                 vectors[query_id], features[query_id]["uniform_indices"],
                 vectors[candidate_id], features[candidate_id]["uniform_indices"],
             )
+            guided_local, guided_query_index, guided_candidate_index = local_match_score(
+                vectors[query_id], features[query_id]["guided_indices"],
+                vectors[candidate_id], features[candidate_id]["guided_indices"],
+            )
             per_candidate[candidate_id] = {
                 "descriptor": descriptor_score(
                     features[query_id]["whole"], features[candidate_id]["whole"], scaler,
@@ -180,8 +187,11 @@ def rank_run(run_id: str) -> dict[str, Any]:
                 "mert_uniform": float(uniform[query_id] @ uniform[candidate_id]),
                 "mert_local": local,
                 "mert_guided": float(guided[query_id] @ guided[candidate_id]),
+                "mert_guided_local": guided_local,
                 "match_query_start_s": round(query_index * config.hop_seconds, 4),
                 "match_candidate_start_s": round(candidate_index * config.hop_seconds, 4),
+                "guided_match_query_start_s": round(guided_query_index * config.hop_seconds, 4),
+                "guided_match_candidate_start_s": round(guided_candidate_index * config.hop_seconds, 4),
             }
         descriptor_ranks = _rank_percentiles({key: value["descriptor"] for key, value in per_candidate.items()})
         embedding_ranks = _rank_percentiles({key: value["mert_uniform"] for key, value in per_candidate.items()})
@@ -203,14 +213,21 @@ def rank_run(run_id: str) -> dict[str, Any]:
                     "mert_uniform_score": round(scores["mert_uniform"], 8),
                     "mert_local_score": round(scores["mert_local"], 8),
                     "mert_guided_score": round(scores["mert_guided"], 8),
-                    "match_query_start_s": scores["match_query_start_s"],
-                    "match_candidate_start_s": scores["match_candidate_start_s"],
+                    "mert_guided_local_score": round(scores["mert_guided_local"], 8),
+                    "match_query_start_s": (
+                        scores["guided_match_query_start_s"] if method == "mert_guided_local"
+                        else scores["match_query_start_s"] if method == "mert_local" else ""
+                    ),
+                    "match_candidate_start_s": (
+                        scores["guided_match_candidate_start_s"] if method == "mert_guided_local"
+                        else scores["match_candidate_start_s"] if method == "mert_local" else ""
+                    ),
                 })
                 if query_id in requested_queries and position <= 10:
                     top_by_query[query_id].add(candidate_id)
     write_csv(run_dir / "rankings.csv", RANKING_FIELDS, rankings)
 
-    def export_sheet(anchor_ids: tuple[str, ...], suffix: str) -> int:
+    def export_sheet(anchor_ids: tuple[str, ...], suffix: str) -> tuple[int, int]:
         rng = random.Random(config.seed)
         sheet: list[dict[str, Any]] = []
         review_map: list[dict[str, Any]] = []
@@ -227,7 +244,7 @@ def rank_run(run_id: str) -> dict[str, Any]:
                 })
                 query, candidate = manifest_by_id[query_id], manifest_by_id[candidate_id]
                 review_map.append({
-                    "pair_id": pair_id, "query_track_id": query_id,
+                    "pair_id": pair_id, "repeat_of_pair_id": "", "query_track_id": query_id,
                     "candidate_track_id": candidate_id,
                     "query_path": query["resolved_path"], "candidate_path": candidate["resolved_path"],
                     "query_artist": query["artist"], "query_title": query["title"],
@@ -235,14 +252,32 @@ def rank_run(run_id: str) -> dict[str, Any]:
                 })
         write_csv(run_dir / f"judgment-sheet{suffix}.csv", JUDGMENT_FIELDS, sheet)
         write_csv(run_dir / f"review-map{suffix}.csv", REVIEW_MAP_FIELDS, review_map)
-        return len(sheet)
+        repeat_count = 0
+        if not suffix:
+            repeat_count = min(len(sheet), max(1, round(len(sheet) * 0.05))) if sheet else 0
+            source_by_pair = {item["pair_id"]: item for item in review_map}
+            repeated = rng.sample(sheet, repeat_count)
+            repeat_sheet: list[dict[str, Any]] = []
+            repeat_map: list[dict[str, Any]] = []
+            for order, original in enumerate(repeated, start=1):
+                original_pair_id = original["pair_id"]
+                repeat_pair_id = hashlib.sha256(f"{original_pair_id}:repeat".encode()).hexdigest()[:20]
+                repeat_sheet.append({**original, "pair_id": repeat_pair_id, "review_order": order})
+                repeat_map.append({
+                    **source_by_pair[original_pair_id], "pair_id": repeat_pair_id,
+                    "repeat_of_pair_id": original_pair_id,
+                })
+            write_csv(run_dir / "judgment-sheet-repeats.csv", JUDGMENT_FIELDS, repeat_sheet)
+            write_csv(run_dir / "review-map-repeats.csv", REVIEW_MAP_FIELDS, repeat_map)
+        return len(sheet), repeat_count
 
-    development_pairs = export_sheet(config.development_anchor_ids, "-development")
-    heldout_pairs = export_sheet(config.heldout_anchor_ids, "")
+    development_pairs, _ = export_sheet(config.development_anchor_ids, "-development")
+    heldout_pairs, repeat_pairs = export_sheet(config.heldout_anchor_ids, "")
     summary = {
         "run_id": run_id, "ranked_queries": len(query_ids),
         "candidate_groups": len(canonical_ids), "ranking_rows": len(rankings),
         "blinded_pairs": heldout_pairs, "development_pairs": development_pairs,
+        "repeat_pairs": repeat_pairs,
     }
     atomic_json(run_dir / "ranking-summary.json", summary)
     return summary
