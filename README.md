@@ -18,7 +18,7 @@ Use Python 3.13 and the project virtual environment. The installed package versi
   --include README.md config.json configuration_MERT.py modeling_MERT.py preprocessor_config.json pytorch_model.bin
 ```
 
-The CLI checks that `pytorch_model.bin` matches SHA-256 `a2b8b747f72c06e0595aeae41ae5473f4364938c6b39b2c58be38c48e6bd3fcd` before loading it. It loads the downloaded custom model code from local files without requesting model data during inference. The [MERT model card](https://huggingface.co/m-a-p/MERT-v1-95M) lists a `cc-by-nc-4.0` license; this setup is for local experimentation. Do not infer permission for a commercial app from this prototype.
+The CLI verifies the weight file and the model config, processor config, and custom Python files against the hashes in `config/similarity.example.json` before loading them. It forces the checked PyTorch weight format and loads from local files without requesting model data during inference. The [MERT model card](https://huggingface.co/m-a-p/MERT-v1-95M) lists a `cc-by-nc-4.0` license; this setup is for local experimentation. Do not infer permission for a commercial app from this prototype.
 
 ### Prepare the separate dataset
 
@@ -45,15 +45,16 @@ Replace `pilot-001` with a new run ID when the manifest, model layer, or analysi
 .venv/bin/python scripts/similarity_experiment.py review --run-id pilot-001 --split development
 .venv/bin/python scripts/similarity_experiment.py report --run-id pilot-001 --split development
 .venv/bin/python scripts/similarity_experiment.py review --run-id pilot-001 --split heldout
+.venv/bin/python scripts/similarity_experiment.py review --run-id pilot-001 --split repeats
 .venv/bin/python scripts/similarity_experiment.py report --run-id pilot-001 \
   --expected-pairs data/metadata/similarity-expected-pairs.csv
 ```
 
-`extract` resumes successful files within the same unchanged run. A changed manifest or config needs a new run ID. `rank` computes all five planned methods over the same eligible recording groups. It writes separate anonymous development and held-out sheets, each with a private `review-map` file. Keep the maps closed during blind listening. `review` uses macOS `afplay` to play anonymous centered 60-second clips or full tracks, then saves each response. Mark uncertain pairs explicitly. `report` skips incomplete anchor/method combinations instead of scoring missing ratings as zero.
+`extract` resumes successful files within the same unchanged run and records original sample rate and channels when the source format exposes them. A changed manifest, config, or runtime needs a new run ID. `rank` computes six planned methods over the same eligible recording groups, including pooled and local scores for guided windows. It writes anonymous development, held-out, and repeat sheets with private `review-map` files. Keep the maps closed during blind listening. Run the repeat sheet in a later session. `review` verifies source hashes, uses macOS `afplay` to play anonymous centered 60-second clips or full tracks, then saves each response. Mark uncertain pairs explicitly. `report` skips incomplete anchor/method combinations instead of scoring missing ratings as zero, and shows repeat agreement when available.
 
 If comparing MERT layers or other settings, use separate run IDs and judge **development** anchors only. Choose and freeze one configuration before opening a held-out judgment sheet. The held-out report is the final comparison; the development report is for tuning.
 
-All run files live under `outputs/similarity/<RUN_ID>/`, which is ignored by Git. Expect `manifest-snapshot.csv`, `run-config.json`, `environment.json`, `features.jsonl`, `windows.jsonl`, `embeddings/`, `rankings.csv`, the judgment sheets and maps, `judgments.csv` after held-out review, `metrics.csv`, and `report.md`. Development files have a `-development` suffix. You can inspect `extraction-summary.json` for failures. A header-only manifest produces a valid empty run and report.
+All run files live under `outputs/similarity/<RUN_ID>/`, which is ignored by Git. Expect `manifest-snapshot.csv`, `run-config.json`, `environment.json`, `features.jsonl`, `windows.jsonl`, `embeddings/`, `rankings.csv`, the judgment sheets and maps, `judgments.csv` after held-out review, `metrics.csv`, and `report.md`. Development and repeat files have `-development` and `-repeats` suffixes. You can inspect `extraction-summary.json` for failures. A header-only manifest produces a valid empty run and report.
 
 ### Run checks
 
