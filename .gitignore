@@ -5,6 +5,7 @@ data/audio/**/*.m4a
 data/audio/**/*.mp3
 data/audio/**/*.ogg
 data/audio/**/*.wav
+data/*
 
 outputs/raw/*
 outputs/normalized/*
@@ -12,3 +13,13 @@ outputs/reports/*
 !outputs/raw/.gitkeep
 !outputs/normalized/.gitkeep
 !outputs/reports/.gitkeep
+
+# Local similarity experiment inputs, outputs, and downloaded model weights.
+models/
+.cache/
+outputs/similarity/
+__pycache__/
+.pytest_cache/
+config/similarity.local.json
+
+.DS_Store
